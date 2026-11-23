@@ -43,7 +43,8 @@ const supabaseServer = fs.readFileSync("src/lib/supabaseServer.ts", "utf8");
 assert.match(supabaseServer, /import \{ cache \} from "react"/, "server identity should use request-scoped React cache");
 assert.match(supabaseServer, /export const getServerIdentity = cache\(loadServerIdentity\)/, "server identity should still be reused within a render");
 
-const middleware = fs.readFileSync("middleware.ts", "utf8");
+const middleware = fs.readFileSync("src/proxy.ts", "utf8");
+assert.match(middleware, /export async function proxy\(/, "Next.js 16 should load src/proxy.ts alongside src/app");
 const protectedLayout = fs.readFileSync("src/app/admin/(protected)/layout.tsx", "utf8");
 const adminShell = fs.readFileSync("src/app/admin/AdminShell.tsx", "utf8");
 const protectedRouteFiles = [

@@ -89,7 +89,7 @@ for (const pathname of ["/login", "/admin", "/api/stock/usable", "/signup", "/on
     assert.equal(isPublicMarketingPreviewPath(pathname), false, `${pathname} must not bypass the preview guard`);
 }
 
-const middleware = readFileSync(new URL("../middleware.ts", import.meta.url), "utf8");
+const middleware = readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
 assert.ok(
     middleware.indexOf("isPreviewBackendAllowed({")
         >= 0
