@@ -36,6 +36,7 @@ type CancelledTransaction = {
     reason: string | null;
     note: string | null;
     cancelledBy: string | null;
+    cancelledByUserId: string | null;
     stockRefunded: boolean;
     stockRefundedAt: string | null;
 };
@@ -99,6 +100,7 @@ type DailyClose = {
     branch_id: string;
     business_date: string;
     opening_cash_float: number;
+    opening_cash_reported_by?: string | null;
     counted_cash: number | null;
     expected_cash: number;
     cash_difference: number | null;
@@ -136,7 +138,10 @@ type DailyClosePermissions = {
     canFinalize: boolean;
 };
 
+type DailyCloseVerification = { id: string; verified_cash: number | null; verified_promptpay: number | null; note: string | null; verified_by: string; verified_at: string };
+
 type DailyCloseResponse = {
+    verifications?: DailyCloseVerification[];
     close?: DailyClose;
     role?: string;
     permissions?: DailyClosePermissions;
@@ -217,8 +222,6 @@ function ownerFacingError(message: string) {
             return "ยังไม่ได้เลือกสาขา";
         case "Not a member of current shop":
             return "บัญชีนี้ไม่ได้อยู่ในร้านที่เลือก";
-        case "Only owners can close daily close":
-            return "เฉพาะเจ้าของร้านเท่านั้นที่ปิดยอดได้";
         case "Daily close already exists for this branch and date. Fetch it instead.":
             return "วันที่ขายนี้มีรายการปิดยอดอยู่แล้ว";
         case "Daily close not found":
@@ -315,6 +318,12 @@ export default function DailyClosePage() {
     const [openingCashFloat, setOpeningCashFloat] = useState<number | string>("");
     const [countedCash, setCountedCash] = useState<number | string>("");
     const [notes, setNotes] = useState("");
+    const [verifications, setVerifications] = useState<DailyCloseVerification[]>([]);
+    const [verifiedCash, setVerifiedCash] = useState("");
+    const [verifiedTransfer, setVerifiedTransfer] = useState("");
+    const [verificationNote, setVerificationNote] = useState("");
+    const [verificationLoading, setVerificationLoading] = useState(false);
+    const [verificationError, setVerificationError] = useState<string | null>(null);
     const [history, setHistory] = useState<DailyCloseRecord[]>([]);
     const [historyLoading, setHistoryLoading] = useState(false);
     const [historyError, setHistoryError] = useState<string | null>(null);
@@ -382,6 +391,11 @@ export default function DailyClosePage() {
                     const parsed = data as DailyCloseResponse;
                     const loaded = parsed.close ?? null;
                     setClose(loaded);
+                    setVerifications(parsed.verifications ?? []);
+                    setVerifiedCash("");
+                    setVerifiedTransfer("");
+                    setVerificationNote("");
+                    setVerificationError(null);
                     setPermissions(parsed.permissions ?? null);
                     if (parsed.role === "owner" || parsed.role === "staff") setRole(parsed.role);
                     if (loaded) {
@@ -556,43 +570,21 @@ export default function DailyClosePage() {
         }
     };
 
-    const handlePrepareDraft = async () => {
-        setCloseLoading(true);
-        setCloseError(null);
-
-        try {
-            const trimmed = prepareCountedCashPayload();
-            if (!trimmed) {
-                throw new Error("กรุณากรอกเงินสดที่นับได้จริงให้ถูกต้อง");
-            }
-            if (trimmed.counted_cash === undefined) {
-                throw new Error("กรุณากรอกเงินสดที่นับได้จริง");
-            }
-
-            const res = await fetch("/api/daily-close/prep", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    business_date: date,
-                    ...trimmed,
-                }),
-            });
-            const data: unknown = await res.json().catch(() => null);
-
-            if (!res.ok) {
-                throw new Error(
-                    responseErrorMessage(data, "บันทึกยอดนับไม่สำเร็จ")
-                );
-            }
-
-            const parsed = data as DailyCloseResponse;
-            setClose(parsed.close ?? null);
-            setReloadKey((v) => v + 1);
-        } catch (err) {
-            setCloseError(err instanceof Error ? ownerFacingError(err.message) : "เกิดข้อผิดพลาด");
-        } finally {
-            setCloseLoading(false);
+    const handleVerification = async () => {
+        if (!close || verificationLoading) return;
+        const cash = verifiedCash.trim() === "" ? null : Number(verifiedCash);
+        const transfer = verifiedTransfer.trim() === "" ? null : Number(verifiedTransfer);
+        if ((cash === null && transfer === null) || (cash !== null && (!Number.isFinite(cash) || cash < 0)) || (transfer !== null && (!Number.isFinite(transfer) || transfer < 0))) {
+            setVerificationError("กรุณาระบุยอดที่ตรวจสอบได้อย่างน้อยหนึ่งช่อง"); return;
         }
+        setVerificationLoading(true); setVerificationError(null);
+        try {
+            const res = await fetch("/api/daily-close/verify", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ business_date: close.business_date, verified_cash: cash, verified_promptpay: transfer, note: verificationNote }) });
+            const data: unknown = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(responseErrorMessage(data,"บันทึกผลตรวจสอบไม่สำเร็จ"));
+            setReloadKey(v => v+1);
+        } catch (error) { setVerificationError(error instanceof Error ? error.message : "บันทึกผลตรวจสอบไม่สำเร็จ"); }
+        finally { setVerificationLoading(false); }
     };
 
     const isCloseFinalized = close?.status === "closed" || close?.status === "approved";
@@ -896,7 +888,7 @@ export default function DailyClosePage() {
         }
     };
 
-    const staffDailyClose = role === "staff" && permissions?.canFinalize === false;
+    const staffDailyClose = role === "staff";
 
     if (permissions === null) {
         return (
@@ -924,7 +916,7 @@ export default function DailyClosePage() {
                         <div>
                             <h1 className="text-2xl font-bold">นับเงินปลายวัน</h1>
                             <p className="mt-1 text-sm text-text-secondary">
-                                นับเงินในลิ้นชักแล้วส่งยอดให้เจ้าของร้านตรวจ
+                                นับเงินในลิ้นชักและปิดยอดของวันนี้
                             </p>
                             <p className="mt-1 text-xs text-text-muted">วันที่ขาย {date}</p>
                         </div>
@@ -939,7 +931,7 @@ export default function DailyClosePage() {
                     </div>
 
                     <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-text-primary">
-                        เจ้าของร้านจะเป็นคนตรวจและกดปิดยอดอีกครั้งหลังจากคุณบันทึก
+                        เมื่อปิดยอดแล้วจะบันทึกยอดขายและเงินสดของวันนี้ไว้ เจ้าของร้านสามารถตรวจสอบย้อนหลังได้
                     </div>
 
                     {error || closeError ? (
@@ -1041,16 +1033,16 @@ export default function DailyClosePage() {
                                     </div>
 
                                     <Button
-                                        onClick={handlePrepareDraft}
+                                        onClick={handleClose}
                                         disabled={closeLoading || loading || !countedCashIsValid || !closeReasonIsValid}
                                     >
-                                        {closeLoading ? "กำลังบันทึก..." : "บันทึกให้เจ้าของตรวจ"}
+                                        {closeLoading ? "กำลังปิดยอด..." : "ปิดยอดวันนี้"}
                                     </Button>
 
                                     <div className="rounded-lg border border-white/10 bg-white/5 p-3 text-sm text-text-secondary">
                                         {close.counted_cash != null
-                                            ? "บันทึกยอดแล้ว เจ้าของร้านสามารถตรวจและปิดยอดต่อได้"
-                                            : "หลังบันทึกแล้ว เจ้าของร้านจะเข้ามาตรวจและปิดยอดต่อ"}
+                                            ? "ตรวจสอบยอดนับก่อนปิดยอดวันนี้"
+                                            : "เมื่อปิดยอดแล้วจะไม่สามารถแก้ไขยอดขายและเงินสดของวันนี้ได้"}
                                     </div>
                                 </div>
                             </Card>
@@ -1059,7 +1051,7 @@ export default function DailyClosePage() {
                         <Card title="วันนี้ปิดยอดแล้ว">
                             <div className="space-y-4">
                                 <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-text-primary">
-                                    เจ้าของร้านปิดยอดวันนี้เรียบร้อยแล้ว
+                                    ปิดยอดวันนี้เรียบร้อยแล้ว
                                 </div>
                                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                                     <MetricCard
@@ -1088,11 +1080,9 @@ export default function DailyClosePage() {
             <div className="mx-auto max-w-7xl space-y-6">
                 <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
                     <div>
-                        <h1 className="text-2xl font-bold">{staffDailyClose ? "นับเงินปลายวัน" : "ปิดยอดรายวัน"}</h1>
+                        <h1 className="text-2xl font-bold">ปิดยอดรายวัน</h1>
                         <p className="mt-1 text-sm text-text-secondary">
-                            {staffDailyClose
-                                ? "นับเงินสดและบันทึกยอดให้เจ้าของร้านตรวจต่อ"
-                                : "เช็กยอดขายกับเงินสดก่อนจบวัน"}
+                            เช็กยอดขายกับเงินสดก่อนจบวัน
                         </p>
                     </div>
 
@@ -1124,12 +1114,6 @@ export default function DailyClosePage() {
                         </button>
                     </div>
                 </div>
-
-                {staffDailyClose ? (
-                    <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-text-primary">
-                        หน้านี้ใช้สำหรับนับเงินสดและบันทึกยอดปลายวัน เจ้าของร้านจะเป็นคนตรวจและกดปิดยอดอีกครั้ง
-                    </div>
-                ) : null}
 
                 {isCloseFinalized ? (
                     <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-text-primary">
@@ -1234,18 +1218,7 @@ export default function DailyClosePage() {
                                         <Button onClick={handleClose} disabled={closeLoading || loading || !countedCashIsValid || !closeReasonIsValid}>
                                             {closeLoading ? "กำลังปิดยอด..." : "ปิดยอดวันนี้"}
                                         </Button>
-                                    ) : (
-                                        <>
-                                            <Button onClick={handlePrepareDraft} disabled={closeLoading || loading || !countedCashIsValid || !closeReasonIsValid}>
-                                                {closeLoading ? "กำลังบันทึก..." : "บันทึกยอดนับ"}
-                                            </Button>
-                                            <div className="rounded-lg border border-white/10 bg-white/5 p-3 text-sm text-text-secondary">
-                                                {close.counted_cash != null
-                                                    ? "บันทึกยอดนับแล้ว รอเจ้าของตรวจและปิดยอด"
-                                                    : "กรอกและบันทึกยอดนับ จากนั้นรอเจ้าของตรวจและปิดยอด"}
-                                            </div>
-                                        </>
-                                    )}
+                                    ) : null}
                                 </div>
                             </>
                         ) : (
@@ -1257,7 +1230,7 @@ export default function DailyClosePage() {
                                 </div>
                                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                                     <MetricCard label="เงินสดตั้งต้น" value={formatMoney(close.opening_cash_float)} />
-                                    <MetricCard label="เงินสดที่นับได้จริง" value={close.counted_cash != null ? formatMoney(close.counted_cash) : "-"} />
+                                    <MetricCard label="เงินสดที่ผู้ปิดยอดรายงาน" value={close.counted_cash != null ? formatMoney(close.counted_cash) : "-"} />
                                     <MetricCard label="เงินสดที่ควรอยู่ในลิ้นชัก" value={formatMoney(expectedDrawerCashDisplay)} />
                                     <MetricCard
                                         label="ส่วนต่าง"
@@ -1268,6 +1241,9 @@ export default function DailyClosePage() {
                                         }
                                     />
                                 </div>
+                                <div className="text-xs text-text-secondary">ยอดนับเป็นข้อมูลที่ผู้ปิดยอดรายงาน ไม่ใช่หลักฐานว่าเจ้าของได้รับเงินครบ</div>
+                                {close.opening_cash_reported_by ? <div className="text-xs text-text-secondary">รหัสผู้บันทึกเงินสดตั้งต้น: {close.opening_cash_reported_by}</div> : null}
+                                {close.closed_by ? <div className="text-xs text-text-secondary">รหัสผู้ปิดยอด: {close.closed_by}</div> : null}
                                 {close.closed_at ? (
                                     <div className="text-xs text-text-secondary">
                                         เวลาที่ปิดยอด: {formatBangkokDateTime(close.closed_at)}
@@ -1276,6 +1252,25 @@ export default function DailyClosePage() {
                                 {close.notes ? (
                                     <div className="text-xs text-text-secondary mt-2">หมายเหตุ: {close.notes}</div>
                                 ) : null}
+                                {role === "owner" && (
+                                    <section className="mt-4 space-y-3 rounded-lg border border-white/10 p-3">
+                                        <h3 className="font-semibold">ตรวจสอบยอดโดยเจ้าของ (ไม่บังคับ)</h3>
+                                        <p className="text-xs text-text-secondary">กรอกเฉพาะยอดที่คุณตรวจสอบจากหลักฐานจริงแล้ว เงินสดต้องรวมเงินทอนที่เหลือ ณ เวลาปิดยอด ส่วนเงินโอนให้ตรวจจากรายการบัญชีของร้าน ไม่ใช่การตรวจสอบอัตโนมัติจากธนาคาร</p>
+                                        <div className="grid gap-3 sm:grid-cols-2">
+                                            <label className="text-xs text-text-secondary">เงินสดที่ตรวจสอบได้ (บาท)<input type="number" min="0" step="0.01" value={verifiedCash} onChange={e=>setVerifiedCash(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-white/5 p-2 text-text-primary" placeholder="ยังไม่ตรวจสอบ" disabled={verificationLoading || closeLoading}/></label>
+                                            <label className="text-xs text-text-secondary">เงินโอนที่ตรวจสอบจากบัญชี (บาท)<input type="number" min="0" step="0.01" value={verifiedTransfer} onChange={e=>setVerifiedTransfer(e.target.value)} className="mt-1 w-full rounded-lg border border-white/10 bg-white/5 p-2 text-text-primary" placeholder="ยังไม่ตรวจสอบ" disabled={verificationLoading || closeLoading}/></label>
+                                        </div>
+                                        <textarea value={verificationNote} onChange={e=>setVerificationNote(e.target.value)} className="w-full rounded-lg border border-white/10 bg-white/5 p-2 text-sm text-text-primary" placeholder="หมายเหตุ / สาเหตุที่ยอดต่าง" maxLength={500} disabled={verificationLoading || closeLoading}/>
+                                        {verificationError && <p className="text-sm text-red-400">{verificationError}</p>}
+                                        <Button onClick={handleVerification} disabled={verificationLoading || closeLoading || (!verifiedCash.trim() && !verifiedTransfer.trim())}>{verificationLoading ? "กำลังบันทึก..." : "บันทึกผลตรวจสอบ"}</Button>
+                                        {verifications.length === 0 ? <p className="text-xs text-text-secondary">เจ้าของยังไม่ได้บันทึกผลตรวจสอบ</p> : verifications.map(v=>(<div key={v.id} className="space-y-1 rounded-lg border border-white/10 p-3 text-sm">
+                                            <div className="text-xs text-text-secondary">{formatBangkokDateTime(v.verified_at)} • ผู้ตรวจสอบ: {shortId(v.verified_by)}</div>
+                                            {v.verified_cash !== null && <div>เงินสด: {formatMoney(v.verified_cash)} • ส่วนต่างจากยอดที่ควรมี: {formatMoney(Number(v.verified_cash)-Number(close.expected_cash))} • ส่วนต่างจากยอดรายงาน: {formatMoney(Number(v.verified_cash)-Number(close.counted_cash))}</div>}
+                                            {v.verified_promptpay !== null && <div>เงินโอน: {formatMoney(v.verified_promptpay)} • ส่วนต่างจากยอดที่ควรได้รับ: {formatMoney(Number(v.verified_promptpay)-Number(close.promptpay_sales))}</div>}
+                                            {v.note && <div className="text-xs text-text-secondary">{v.note}</div>}
+                                        </div>))}
+                                    </section>
+                                )}
                             </>
                         )}
                     </div>
@@ -1588,7 +1583,7 @@ export default function DailyClosePage() {
                                                     <td className="px-3 py-3 text-right font-semibold tabular-nums">
                                                         {formatMoney(transaction.originalTotal)}
                                                     </td>
-                                                    <td className="px-3 py-3">{transaction.reason ?? "-"}</td>
+                                                    <td className="px-3 py-3">{transaction.reason ?? "-"}<div className="text-xs text-text-secondary" title={transaction.cancelledByUserId ?? undefined}>ผู้ยกเลิก: {transaction.cancelledByUserId ? shortId(transaction.cancelledByUserId) : (transaction.cancelledBy ?? "ไม่ระบุ")}</div></td>
                                                     <td className="px-3 py-3">{transaction.note ?? "-"}</td>
                                                     <td className="px-3 py-3">
                                                         {transaction.stockRefunded ? "คืนสต็อกแล้ว" : "ไม่ได้คืนสต็อก"}

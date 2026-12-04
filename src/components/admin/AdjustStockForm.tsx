@@ -123,6 +123,8 @@ export default function AdjustStockForm({ ingredient, onClose, onUpdated }: Prop
         if (saving) return;
         setErr(null);
 
+        if (!amountText.trim() || !Number.isFinite(Number(amountText)) || Number(amountText) < 0) { setErr("กรุณากรอกจำนวนที่ถูกต้อง"); return; }
+        if (reason !== "in" && !note.trim()) { setErr("กรุณาระบุรายละเอียดการปรับสต็อก"); return; }
         const amt = clampMin0(parsedAmount);
 
         if (reason !== "count" && amt <= 0) {
@@ -137,7 +139,7 @@ export default function AdjustStockForm({ ingredient, onClose, onUpdated }: Prop
         // API รับ amount เป็น “diff signed”
         const diff = reason === "count" ? amt - curStock : reason === "in" ? amt : -amt;
 
-        if (diff === 0) {
+        if (diff === 0 && reason !== "count") {
             setErr("ไม่มีการเปลี่ยนแปลง (จำนวนเท่าเดิม)");
             return;
         }
@@ -152,6 +154,7 @@ export default function AdjustStockForm({ ingredient, onClose, onUpdated }: Prop
                 body: JSON.stringify({
                     ingredient_id: ingredient.id,
                     amount: diff,
+                    counted_stock: reason === "count" ? amt : undefined,
                     reason,
                     note: note.trim() || null,
                 }),
@@ -251,7 +254,7 @@ export default function AdjustStockForm({ ingredient, onClose, onUpdated }: Prop
 
                 {/* note */}
                 <div>
-                    <label className="text-xs text-[var(--text-secondary)]">หมายเหตุ (ไม่บังคับ)</label>
+                    <label className="text-xs text-[var(--text-secondary)]">หมายเหตุ {reason === "in" ? "(ไม่บังคับ)" : "(จำเป็น)"}</label>
                     <input
                         value={note}
                         onChange={(e) => setNote(e.target.value)}

@@ -29,6 +29,7 @@ export type CancelledTransaction = {
     reason: string | null;
     note: string | null;
     cancelledBy: string | null;
+    cancelledByUserId: string | null;
     stockRefunded: boolean | null;
     stockRefundedAt: string | null;
 };
@@ -124,6 +125,7 @@ type CancelledRow = {
     cancel_reason: string | null;
     cancel_note: string | null;
     cancelled_by: string | null;
+    cancelled_by_user_id: string | null;
     stock_refunded: boolean | null;
     stock_refunded_at: string | null;
 };
@@ -246,7 +248,7 @@ async function fetchCancelledByCancelledAt(
     for (let from = 0; ; from += PAGE_SIZE) {
         const result = (await q
             .select(
-                "id,total,cancelled_at,cancel_reason,cancel_note,cancelled_by,stock_refunded,stock_refunded_at"
+                "id,total,cancelled_at,cancel_reason,cancel_note,cancelled_by,cancelled_by_user_id,stock_refunded,stock_refunded_at"
             )
             .eq("shop_id", shopId)
             .eq("branch_id", branchId)
@@ -376,6 +378,7 @@ export async function computeDailyCloseReport(
         reason: row.cancel_reason,
         note: row.cancel_note,
         cancelledBy: row.cancelled_by,
+        cancelledByUserId: row.cancelled_by_user_id ?? null,
         stockRefunded: row.stock_refunded,
         stockRefundedAt: row.stock_refunded_at,
     }));

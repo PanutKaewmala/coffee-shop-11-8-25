@@ -111,6 +111,8 @@ fs.mkdirSync(runtimeMigrationsDir, { recursive: true });
 let config = fs.readFileSync(sourceConfigPath, "utf8");
 config = config.replace(/^project_id\s*=\s*"[^"]+"/m, `project_id = "${localProjectId}"`);
 config = config.replace(/(\[db\.seed\][\s\S]*?^enabled\s*=\s*)true/m, "$1false");
+// Separate disposable runtime ports from the ordinary local stack.
+config = config.replace(/^(\s*(?:port|shadow_port|inspector_port)\s*=\s*)(5432[0-9]|8083)(\s*)$/gm, (_, prefix, port, suffix) => prefix + (Number(port) + (port === "8083" ? 100 : 1000)) + suffix);
 fs.writeFileSync(path.join(runtimeSupabaseDir, "config.toml"), config);
 fs.writeFileSync(path.join(runtimeSupabaseDir, "seed.sql"), "-- Intentionally empty. Local test fixtures are added separately.\n");
 
@@ -136,4 +138,4 @@ fs.writeFileSync(path.join(runtimeRoot, "bootstrap-receipt.json"), JSON.stringif
   adaptation: plan.manifest.adaptation, adaptedBaselineSha256: built.adaptedBaselineSha256,
   payloadSha256: built.payloadSha256, ledger: [plan.manifest.baseline, ...plan.manifest.migrations],
 }, null, 2) + "\n");
-console.log("TALVO_LOCAL_RUNTIME_READY: exact eight-row ledger, empty application tables, current schema verified");
+console.log("TALVO_LOCAL_RUNTIME_READY: exact thirteen-row ledger, empty application tables, current schema verified");

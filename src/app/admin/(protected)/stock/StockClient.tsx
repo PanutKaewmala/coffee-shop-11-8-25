@@ -503,6 +503,9 @@ export default function StockHistoryPage() {
                             </div>
                         </div>
 
+                        {selectedEvent.actor_user_id && <div className="text-xs break-all">ผู้ดำเนินการ: {selectedEvent.actor_user_id}</div>}
+                        {selectedEvent.adjustment_reason && <div className="text-xs">ประเภทการปรับ: {selectedEvent.adjustment_reason}</div>}
+                        {selectedEvent.note && <div className="text-xs break-words">หมายเหตุ: {selectedEvent.note}</div>}
                         {/* Context / Reference */}
                         <div className="rounded-xl border border-white/10 p-3 bg-white/5 space-y-2">
                             <div className="flex items-center justify-between gap-3">

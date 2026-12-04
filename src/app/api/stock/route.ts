@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentContextFromCookies, getSupabaseServer } from "@/lib/supabaseServer";
 import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { checkDailyClose } from "@/lib/dailyCloseGuard";
-import type { Database } from "@/lib/database.types";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +35,8 @@ type StockLogJoinRow = {
     amount: number | string;
     type: string | null;
     note: string | null;
+    actor_user_id?: string | null;
+    adjustment_reason?: string | null;
     before_stock: number | string | null;
     after_stock: number | string | null;
     created_at: string;
@@ -75,6 +76,8 @@ type StockEvent = {
     title: string;
     subtitle: string | null;
     note: string | null;
+    actor_user_id: string | null;
+    adjustment_reason: string | null;
 
     items_count: number;
     impact_by_unit: Record<UnitKey, number>;
@@ -657,6 +660,8 @@ export async function GET(req: NextRequest) {
       amount,
       type,
       note,
+      actor_user_id,
+      adjustment_reason,
       before_stock,
       after_stock,
       created_at,
@@ -740,7 +745,7 @@ export async function GET(req: NextRequest) {
                     after_stock,
                 });
 
-            const key = eventKey({
+            const key = r.actor_user_id && !r.order_id ? "manual:" + r.id : eventKey({
                 order_id: r.order_id ?? null,
                 type: logType,
                 note: r.note ?? null,
@@ -760,6 +765,8 @@ export async function GET(req: NextRequest) {
                     subtitle: buildSubtitle(r.order_id ?? null, r.note ?? null),
 
                     note: r.note ?? null,
+                    actor_user_id: r.actor_user_id ?? null,
+                    adjustment_reason: r.adjustment_reason ?? null,
 
                     items_count: 0,
                     impact_by_unit: initImpact(),
@@ -951,112 +958,18 @@ export async function POST(req: NextRequest) {
             return businessDayClosedResponse(guardResult);
         }
 
-        // read ingredient current stock
-        let ingQ = admin
-            .from("ingredients")
-            .select("id,stock,is_active")
-            .eq("id", ingredient_id)
-            .eq("shop_id", currentShopId);
-
-        if (currentBranchId) ingQ = ingQ.filter("branch_id", "eq", currentBranchId);
-
-        const { data: ing, error: ingErr } = await ingQ
-            .maybeSingle<{ id: UUID; stock: number | string | null; is_active: boolean | null }>();
-
-        if (ingErr) return NextResponse.json({ error: ingErr.message }, { status: 500 });
-        if (!ing) return NextResponse.json({ error: "Ingredient not found" }, { status: 404 });
-        if (ing.is_active === false) {
-            return NextResponse.json({ error: "Ingredient is inactive" }, { status: 400 });
+        const quantity = modeRaw === "set" ? readNumberField(body, "value") : readNumberField(body, "amount");
+        if (quantity == null || quantity < 0 || (modeRaw !== "set" && quantity === 0)) return NextResponse.json({ error: "Invalid quantity" }, { status: 400 });
+        const normalizedReason = modeRaw === "set" ? "count" : modeRaw === "add" ? "in" : reason === "waste" ? "waste" : "deduct";
+        if (normalizedReason !== "in" && !note?.trim()) return NextResponse.json({ error: "กรุณาระบุรายละเอียดการปรับสต็อก" }, { status: 400 });
+        const { data, error } = await supabase.rpc("adjust_legacy_stock_atomic", { p_shop_id: currentShopId, p_branch_id: currentBranchId, p_ingredient_id: ingredient_id, p_mode: modeRaw === "set" ? "set" : "delta", p_quantity: modeRaw === "deduct" ? -quantity : quantity, p_reason: normalizedReason, p_note: finalNote });
+        if (error) {
+            if (error.message.includes("BUSINESS_DAY_CLOSED")) return NextResponse.json({ error: "ปิดยอดของวันนี้แล้ว ไม่สามารถปรับสต็อกได้", code: "BUSINESS_DAY_CLOSED" }, { status: 409 });
+            if (error.code === "22023") return NextResponse.json({ error: "ข้อมูลการปรับสต็อกไม่ถูกต้อง" }, { status: 400 });
+            console.error("[stock] atomic_adjust_failed", error);
+            return NextResponse.json({ error: "ปรับสต็อกไม่สำเร็จ" }, { status: 500 });
         }
-
-        const before_stock = toNumber(ing.stock, 0);
-
-        // compute after + log type + amount
-        let after_stock = before_stock;
-        let logType: StockLogType = "adjust";
-        let amount = 0;
-
-        if (modeRaw === "set") {
-            const v = readNumberField(body, "value");
-            if (v == null || v < 0) {
-                return NextResponse.json({ error: "value must be a number >= 0" }, { status: 400 });
-            }
-            after_stock = v;
-            logType = "adjust";
-            amount = Math.abs(after_stock - before_stock); // delta
-        }
-
-        if (modeRaw === "add") {
-            const a = readNumberField(body, "amount");
-            if (a == null || a <= 0) {
-                return NextResponse.json({ error: "amount must be a number > 0" }, { status: 400 });
-            }
-            after_stock = before_stock + a;
-            logType = "add";
-            amount = a;
-        }
-
-        if (modeRaw === "deduct") {
-            const a = readNumberField(body, "amount");
-            if (a == null || a <= 0) {
-                return NextResponse.json({ error: "amount must be a number > 0" }, { status: 400 });
-            }
-            after_stock = Math.max(0, before_stock - a);
-            logType = "deduct";
-            amount = a;
-        }
-
-        // update ingredient stock + updated_at
-        let upQ = admin
-            .from("ingredients")
-            .update({
-                stock: after_stock,
-                updated_at: new Date().toISOString(),
-            })
-            .eq("id", ingredient_id)
-            .eq("shop_id", currentShopId);
-
-        if (currentBranchId) upQ = upQ.filter("branch_id", "eq", currentBranchId);
-
-        const { error: upErr } = await upQ;
-
-        if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
-
-        // insert stock log
-        const logPayloadBase: Database["public"]["Tables"]["stock_logs"]["Insert"] = {
-            ingredient_id,
-            order_id: null,
-            amount,
-            type: logType,
-            note: finalNote,
-            before_stock,
-            after_stock,
-            shop_id: currentShopId,
-        };
-
-        const logPayload = currentBranchId
-            ? ({
-                ...logPayloadBase,
-                branch_id: currentBranchId,
-            } as unknown as Database["public"]["Tables"]["stock_logs"]["Insert"])
-            : logPayloadBase;
-
-        const { error: logErr } = await admin.from("stock_logs").insert(logPayload);
-
-        if (logErr) {
-            return NextResponse.json({ error: logErr.message }, { status: 500 });
-        }
-
-        return NextResponse.json({
-            ok: true,
-            ingredient_id,
-            mode: modeRaw,
-            type: logType,
-            before_stock,
-            after_stock,
-            amount,
-            note: finalNote,
-        });
+        return NextResponse.json({ ...(data as Record<string, unknown>), mode: modeRaw });
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : "Server error";
         return NextResponse.json({ error: msg }, { status: 500 });

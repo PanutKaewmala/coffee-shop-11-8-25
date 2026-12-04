@@ -1683,6 +1683,14 @@ export type Database = {
         }
         Returns: Json
       }
+      adjust_legacy_stock_atomic: {
+        Args: { p_shop_id: string; p_branch_id: string; p_ingredient_id: string; p_mode: string; p_quantity: number; p_reason: string; p_note: string | null }
+        Returns: Json
+      }
+      record_daily_close_verification: {
+        Args: { p_shop_id: string; p_branch_id: string; p_business_date: string; p_cash: number | null; p_promptpay: number | null; p_note: string | null }
+        Returns: Json
+      }
       finalize_daily_close_atomic: {
         Args: { p_branch_id: string; p_business_date: string; p_close_id: string; p_counted_cash: number; p_notes: string | null; p_shop_id: string }
         Returns: Json
