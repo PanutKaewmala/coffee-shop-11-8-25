@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 
 // A reviewed contract fingerprint, not a second execution-order list. Changing
 // order, adaptation or sources requires an explicit contract/test review.
-const reviewedManifestHash = "85200d2385dfd27020d10c5f916cff5d22bb536c696c491e04aec04930841abe";
+const reviewedManifestHash = "26149c718de629938703366f4993ef35b42979c95008d2f467d8602058fcc906";
 export const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const git = (root, args) => execFileSync("git", args, { cwd: root, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -113,7 +113,8 @@ export function validateSql(sql, { baseline = false } = {}) {
     assert.ok(!/^(begin|start|commit|end|rollback|abort|savepoint|release|prepare|vacuum|call|copy|discard)\b/i.test(statement), "Forbidden transaction/unsupported SQL command");
     assert.ok(!/^(?:create|drop)\s+(?:database|tablespace)\b|^alter\s+system\b|\bindex\s+concurrently\b/i.test(statement), "Unsupported nontransactional SQL");
     assert.ok(!/^(?:set|reset)\b/i.test(statement) || baseline, "Migration cannot override transaction/session settings");
-    assert.ok(/^(create|alter|grant|revoke|insert|update|do|set|select|comment)\b/i.test(statement), "Unreviewed SQL statement");
+    const reviewedPolicyDrop = !baseline && /^drop policy if exists (?:daily_closes_insert_staff on public\.daily_closes|daily_closes_update_owner on public\.daily_closes|cash_movements_insert_staff on public\.cash_movements)$/i.test(statement);
+    assert.ok(reviewedPolicyDrop || /^(create|alter|grant|revoke|insert|update|do|set|select|comment)\b/i.test(statement), "Unreviewed SQL statement");
     if (baseline) assert.ok(!/^(insert|update|delete|copy|do|call)\b/i.test(statement), "Baseline must not contain row data or executable blocks");
   }
   return statements;
@@ -187,6 +188,12 @@ begin
     or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='orders' and column_name='inventory_snapshot')
     or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='recipe_items' and column_name='supply_item_id')
     or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='pos_idempotency' and column_name='request_hash')
+    or to_regclass('public.daily_close_verifications') is null
+    or to_regprocedure('public.record_daily_close_verification(uuid,uuid,date,numeric,numeric,text)') is null
+    or to_regprocedure('public.adjust_legacy_stock_atomic(uuid,uuid,uuid,text,numeric,text,text)') is null
+    or not exists(select 1 from pg_class where oid=to_regclass('public.daily_close_verifications') and relrowsecurity)
+    or has_table_privilege('authenticated','public.daily_closes','UPDATE')
+    or has_table_privilege('authenticated','public.daily_close_verifications','INSERT')
   then raise exception 'BOOTSTRAP_SCHEMA_INCOMPLETE'; end if;
   if (select count(*) from talvo.units) <> 3 or (select count(*) from talvo.role_capabilities) <> 2
     or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='talvo' and c.relkind='r' and not c.relrowsecurity)

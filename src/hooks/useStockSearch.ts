@@ -49,6 +49,8 @@ export type StockEvent = {
     title: string;
     subtitle: string | null;
     note: string | null;
+    actor_user_id: string | null;
+    adjustment_reason: string | null;
 
     items_count: number;
     impact_by_unit: Record<UnitKey, number>;
@@ -387,6 +389,8 @@ function decodeStockEvent(v: unknown): StockEvent | null {
         title,
         subtitle: readString(v.subtitle),
         note: readString(v.note),
+        actor_user_id: readString(v.actor_user_id),
+        adjustment_reason: readString(v.adjustment_reason),
         items_count,
         impact_by_unit,
         flags,

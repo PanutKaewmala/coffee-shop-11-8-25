@@ -1,211 +1,46 @@
-// app/api/ingredients/adjust/route.ts
+// Manual stock adjustment is performed atomically by the authenticated database RPC.
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentContextFromCookies, getSupabaseServer } from "@/lib/supabaseServer";
-import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
-import { checkDailyClose } from "@/lib/dailyCloseGuard";
+import { getServerIdentity, getSupabaseServer } from "@/lib/supabaseServer";
 
 export const dynamic = "force-dynamic";
 
-type IncomingBody = Record<string, unknown>;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-    return typeof v === "object" && v !== null;
-}
-
-async function readJson(req: NextRequest): Promise<IncomingBody | null> {
-    try {
-        const raw: unknown = await req.json();
-        return isRecord(raw) ? raw : null;
-    } catch {
-        return null;
-    }
-}
-
-function toStringOrNull(v: unknown): string | null {
-    if (typeof v !== "string") return null;
-    const s = v.trim();
-    return s ? s : null;
-}
-
-function toNumberOrNull(v: unknown): number | null {
-    if (v === null || v === undefined || v === "") return null;
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : null;
-}
-
-function toNumber(v: unknown, fallback = 0): number {
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) ? n : fallback;
-}
-
-function isUuid(v: string): boolean {
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
-}
-
-type IngredientMini = {
-    id: string;
-    name: string;
-    stock: number | string;
-    unit: string | null;
-    is_active?: boolean | null;
-};
-
-type StockLogType = "deduct" | "add" | "adjust" | "restock" | "waste";
-type AdjustmentReason = "in" | "waste" | "deduct" | "count";
-
-function normalizeAdjustmentReason(v: unknown): AdjustmentReason | null {
-    const raw = toStringOrNull(v);
-    if (!raw) return null;
-
-    const s = raw.toLowerCase().replace(/[\s_-]+/g, "");
-
-    if (["in", "receive", "received", "stockin", "add", "restock"].includes(s)) return "in";
-    if (["waste", "loss", "lost", "discard", "discarded"].includes(s)) return "waste";
-    if (["deduct", "out", "stockout"].includes(s)) return "deduct";
-    if (["count", "manual", "correction", "adjust"].includes(s)) return "count";
-
-    return null;
-}
-
-function pickLogType(reason: AdjustmentReason | null, amount: number): StockLogType {
-    if (reason === "in" && amount > 0) return "add";
-    if (reason === "waste" && amount < 0) return "waste";
-    if (reason === "deduct" && amount < 0) return "deduct";
-    return "adjust";
-}
-
-function businessDayClosedResponse(guardResult: Awaited<ReturnType<typeof checkDailyClose>>) {
-    return NextResponse.json(
-        {
-            error: "ปิดยอดของวันนี้แล้ว ไม่สามารถปรับสต็อกได้",
-            code: "BUSINESS_DAY_CLOSED",
-            business_date: guardResult.businessDate,
-            close_status: guardResult.closeStatus,
-        },
-        { status: 409 }
-    );
-}
-
 export async function POST(req: NextRequest) {
     try {
-        const supabase = await getSupabaseServer();
-        const admin = getSupabaseAdmin();
-        const body = await readJson(req);
-
-        if (!body) {
-            return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-        }
-
-        const ingredient_id = toStringOrNull(body.ingredient_id);
-        const amount = toNumberOrNull(body.amount);
-        const note = toStringOrNull(body.note);
-        const reason =
-            normalizeAdjustmentReason(body.reason) ??
-            normalizeAdjustmentReason(body.intent) ??
-            normalizeAdjustmentReason(body.operation);
-
-        if (!ingredient_id) {
-            return NextResponse.json({ error: "Missing ingredient_id" }, { status: 400 });
-        }
-        if (!isUuid(ingredient_id)) {
+        const identity = await getServerIdentity();
+        if (!identity.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        if (!identity.currentShopRole || !identity.currentShopId || !identity.currentBranchId)
+            return NextResponse.json({ error: "No valid shop or branch selected" }, { status: 403 });
+        const raw: unknown = await req.json().catch(() => null);
+        if (!raw || typeof raw !== "object") return NextResponse.json({ error: "Invalid body" }, { status: 400 });
+        const body = raw as Record<string, unknown>;
+        const id = body.ingredient_id;
+        if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
             return NextResponse.json({ error: "Invalid ingredient_id" }, { status: 400 });
-        }
-        if (amount === null) {
-            return NextResponse.json({ error: "Invalid amount" }, { status: 400 });
-        }
-        if (amount === 0) {
-            return NextResponse.json({ error: "No change (amount = 0)" }, { status: 400 });
-        }
-
-        const { data: auth, error: authErr } = await supabase.auth.getUser();
-        if (authErr) return NextResponse.json({ error: authErr.message }, { status: 500 });
-        if (!auth.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-        const { currentShopId, currentBranchId } = await getCurrentContextFromCookies();
-        if (!currentShopId) {
-            return NextResponse.json({ error: "No current shop selected" }, { status: 409 });
-        }
-        if (!currentBranchId) {
-            return NextResponse.json({ error: "No current branch selected" }, { status: 409 });
-        }
-
-        const { data: member, error: mErr } = await admin
-            .from("shop_members")
-            .select("role")
-            .eq("user_id", auth.user.id)
-            .eq("shop_id", currentShopId)
-            .maybeSingle();
-
-        if (mErr) return NextResponse.json({ error: mErr.message }, { status: 500 });
-        if (!member || member.role !== "owner") {
-            return NextResponse.json({ error: "Owner only" }, { status: 403 });
-        }
-
-        const guardResult = await checkDailyClose(currentShopId, currentBranchId);
-        if (guardResult.blocked) {
-            return businessDayClosedResponse(guardResult);
-        }
-
-        const { data: ing, error: ingErr } = await admin
-            .from("ingredients")
-            .select("id,name,stock,unit,is_active")
-            .eq("id", ingredient_id)
-            .eq("shop_id", currentShopId)
-            .filter("branch_id", "eq", currentBranchId)
-            .single();
-
-        if (ingErr || !ing) {
-            return NextResponse.json({ error: ingErr?.message ?? "Ingredient not found" }, { status: 404 });
-        }
-
-        const row = ing as IngredientMini;
-        if (row.is_active === false) {
-            return NextResponse.json({ error: "Ingredient is inactive" }, { status: 400 });
-        }
-
-        const before = toNumber(row.stock, 0);
-        const after = Math.max(0, before + amount);
-        const now = new Date().toISOString();
-        const logType = pickLogType(reason, amount);
-
-        const { error: upErr } = await admin
-            .from("ingredients")
-            .update({ stock: after, updated_at: now })
-            .eq("id", ingredient_id)
-            .eq("shop_id", currentShopId)
-            .filter("branch_id", "eq", currentBranchId);
-
-        if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
-
-        const logPayload = {
-            ingredient_id,
-            order_id: null,
-            amount: Math.abs(amount),
-            type: logType,
-            note: note ?? null,
-            before_stock: before,
-            after_stock: after,
-            shop_id: currentShopId,
-            branch_id: currentBranchId,
-        } as unknown as Record<string, unknown>;
-
-        const { error: logErr } = await admin.from("stock_logs").insert(logPayload as never);
-
-        if (logErr) return NextResponse.json({ error: logErr.message }, { status: 500 });
-
-        return NextResponse.json({
-            success: true,
-            ingredient: {
-                id: row.id,
-                name: row.name,
-                stock: after,
-                unit: row.unit,
-            },
-            type: logType,
+        const reason = body.reason;
+        if (reason !== "in" && reason !== "waste" && reason !== "deduct" && reason !== "count")
+            return NextResponse.json({ error: "กรุณาระบุเหตุผลการปรับสต็อก" }, { status: 400 });
+        const quantity = reason === "count" ? body.counted_stock : body.amount;
+        if (typeof quantity !== "number" || !Number.isFinite(quantity))
+            return NextResponse.json({ error: "จำนวนไม่ถูกต้อง" }, { status: 400 });
+        const note = typeof body.note === "string" ? body.note.trim().slice(0,500) : null;
+        if (reason !== "in" && !note) return NextResponse.json({ error: "กรุณาระบุรายละเอียดการปรับสต็อก" }, { status: 400 });
+        const supabase = await getSupabaseServer();
+        const { data, error } = await supabase.rpc("adjust_legacy_stock_atomic", {
+            p_shop_id: identity.currentShopId, p_branch_id: identity.currentBranchId,
+            p_ingredient_id: id, p_mode: reason === "count" ? "set" : "delta", p_quantity: quantity, p_reason: reason, p_note: note,
         });
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : "Internal Server Error";
-        console.error("Adjust Error:", err);
-        return NextResponse.json({ error: msg }, { status: 500 });
+        if (error) {
+            if (error.message.includes("BUSINESS_DAY_CLOSED")) return NextResponse.json({ error: "ปิดยอดของวันนี้แล้ว ไม่สามารถปรับสต็อกได้", code: "BUSINESS_DAY_CLOSED" }, { status: 409 });
+            if (error.message.includes("INSUFFICIENT_STOCK")) return NextResponse.json({ error: "จำนวนที่ตัดมากกว่าสต็อกคงเหลือ" }, { status: 400 });
+            if (error.message.includes("INGREDIENT_NOT_FOUND")) return NextResponse.json({ error: "ไม่พบวัตถุดิบในสาขานี้" }, { status: 404 });
+            if (error.code === "22023") return NextResponse.json({ error: "ข้อมูลการปรับสต็อกไม่ถูกต้อง" }, { status: 400 });
+            if (error.code === "42501") return NextResponse.json({ error: "ไม่มีสิทธิ์ปรับสต็อก" }, { status: 403 });
+            console.error("[stock-adjustment] atomic_failed", error);
+            return NextResponse.json({ error: "ปรับสต็อกไม่สำเร็จ" }, { status: 500 });
+        }
+        return NextResponse.json({ success: true, ...(data as Record<string, unknown>) });
+    } catch (error) {
+        console.error("[stock-adjustment] unexpected", error);
+        return NextResponse.json({ error: "ปรับสต็อกไม่สำเร็จ" }, { status: 500 });
     }
 }

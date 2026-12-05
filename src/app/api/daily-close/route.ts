@@ -136,6 +136,8 @@ export async function GET(req: NextRequest) {
         const role = parseDailyCloseRole(membership.role);
         if (!role) return NextResponse.json({ error: "Owner or staff role required", code: "DAILY_CLOSE_ROLE_REQUIRED" }, { status: 403 });
 
+        await assertBranchBelongsToShop(admin, currentShopId, currentBranchId);
+
         if (historyParam === "1") {
             if (role !== "owner") {
                 return NextResponse.json({ error: "Owner only" }, { status: 403 });
@@ -175,7 +177,7 @@ export async function GET(req: NextRequest) {
             return NextResponse.json({
                 context: { shopId: currentShopId, branchId: currentBranchId },
                 role,
-                permissions: { canFinalize: role === "owner" },
+                permissions: { canFinalize: true },
                 history: rows,
             });
         }
@@ -199,11 +201,20 @@ export async function GET(req: NextRequest) {
             return unexpectedServerError("get_close_failed", closeError);
         }
 
+        let verifications: unknown[] = [];
+        if (role === "owner" && close) {
+            const closeId = (close as Record<string, unknown>).id as string;
+            const { data, error } = await admin.from("daily_close_verifications" as never).select("*").eq("daily_close_id", closeId).order("verified_at", { ascending: false }).order("id", { ascending: false }).limit(30);
+            if (error) return unexpectedServerError("get_verifications_failed", error);
+            verifications = data ?? [];
+        }
+
         return NextResponse.json({
             date,
             context: { shopId: currentShopId, branchId: currentBranchId },
             role,
-            permissions: { canFinalize: role === "owner" },
+            verifications,
+            permissions: { canFinalize: true },
             close: close
                 ? {
                       ...close,
@@ -256,6 +267,8 @@ export async function POST(req: NextRequest) {
         const role = parseDailyCloseRole(membership.role);
         if (!role) return NextResponse.json({ error: "Owner or staff role required", code: "DAILY_CLOSE_ROLE_REQUIRED" }, { status: 403 });
 
+        await assertBranchBelongsToShop(admin, currentShopId, currentBranchId);
+
         const body = (await req.json().catch(() => null)) as {
             business_date?: string;
             opening_cash_float?: number;
@@ -268,7 +281,7 @@ export async function POST(req: NextRequest) {
         }
 
         const businessDate = body.business_date;
-        if (!isValidDateKey(businessDate)) {
+        if (!isValidDateKey(businessDate) || businessDate > new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())) {
             return NextResponse.json(
                 { error: "Invalid business_date. Use YYYY-MM-DD." },
                 { status: 400 }
@@ -311,6 +324,7 @@ export async function POST(req: NextRequest) {
             branch_id: currentBranchId,
             business_date: businessDate,
             opening_cash_float: openingCashFloat,
+            opening_cash_reported_by: auth.user.id,
             counted_cash: null,
             ...snapshot,
             cash_difference: null,
@@ -380,9 +394,6 @@ return NextResponse.json(
          }
          const role = parseDailyCloseRole(membership.role);
          if (!role) return NextResponse.json({ error: "Owner or staff role required", code: "DAILY_CLOSE_ROLE_REQUIRED" }, { status: 403 });
-         if (role !== "owner") {
-             return NextResponse.json({ error: "Only owners can close daily close" }, { status: 403 });
-         }
 
          const body = (await req.json().catch(() => null)) as {
              business_date?: string;
@@ -395,7 +406,7 @@ return NextResponse.json(
          }
 
          const businessDate = body.business_date;
-         if (!isValidDateKey(businessDate)) {
+         if (!isValidDateKey(businessDate) || businessDate > new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Bangkok", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date())) {
              return NextResponse.json(
                  { error: "Invalid business_date. Use YYYY-MM-DD." },
                  { status: 400 }

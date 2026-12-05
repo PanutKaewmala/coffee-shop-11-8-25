@@ -2,6 +2,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, Copy, Check, X, AlertTriangle, Printer } from "lucide-react";
@@ -516,10 +517,10 @@ function buildReceiptDocument({
     const receiptWidth = isA4 ? "160mm" : "80mm";
     const receiptMargin = isA4 ? "16mm auto 0 auto" : "0 auto";
     const receiptPadding = isA4 ? "12mm" : "4mm";
-    const baseFontSize = isA4 ? "14px" : "12px";
-    const shopFontSize = isA4 ? "20px" : "14px";
-    const headingFontSize = isA4 ? "16px" : "12px";
-    const smallFontSize = isA4 ? "12px" : "10px";
+    const baseFontSize = isA4 ? "16px" : "12px";
+    const shopFontSize = isA4 ? "24px" : "14px";
+    const headingFontSize = isA4 ? "19px" : "12px";
+    const smallFontSize = isA4 ? "14px" : "10px";
     const dividerMargin = isA4 ? "12px 0" : "8px 0";
     const itemSpacing = isA4 ? "8px" : "5px";
     const summarySpacing = isA4 ? "6px" : "3px";
@@ -594,8 +595,7 @@ function buildReceiptDocument({
                 ${branchPhoneHtml}
                 ${taxIdHtml}
                 <div class="heading">ใบเสร็จรับเงิน</div>
-                <div class="meta">เลขที่ ${escapeReceiptHtml(receiptNumber)}</div>
-                <div class="meta">${escapeReceiptHtml(order.id)}</div>
+                <div class="meta">เลขที่ #${escapeReceiptHtml(receiptNumber)}</div>
                 <div class="meta">${escapeReceiptHtml(fmtDateTH(order.created_at))}</div>
             </header>
             <div class="divider"></div>
@@ -669,10 +669,12 @@ function ReceiptModal({
         iframe.contentWindow.print();
     };
 
-    if (!open) return null;
+    if (!open || typeof document === "undefined") return null;
 
-    return (
-        <div className="fixed inset-0 z-50">
+    // Render outside the Admin layout so its sidebar and stacking contexts
+    // cannot cover or clip the receipt preview after the browser print dialog.
+    return createPortal(
+        <div className="fixed inset-0 z-[1000]" role="dialog" aria-modal="true" aria-label="ตัวอย่างใบเสร็จ">
             <div className="absolute inset-0 bg-black/60" />
 
             <div className="absolute inset-0 flex items-center justify-center p-2 sm:p-4">
@@ -756,7 +758,8 @@ function ReceiptModal({
                     </div>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 }
 
@@ -1033,7 +1036,7 @@ export default function OrderDetailClient() {
                         title="คัดลอกเลขรายการ"
                     >
                         {copied ? <Check size={14} className="shrink-0" /> : <Copy size={14} className="shrink-0" />}
-                        <span className="min-w-0 truncate font-mono">{shortId(order.id)}</span>
+                        <span className="min-w-0 truncate font-mono">{`#${order.id.slice(-8)}`}</span>
                     </button>
 
                     <button
@@ -1175,13 +1178,33 @@ export default function OrderDetailClient() {
                 ) : (
                     <div className="divide-y divide-white/10">
                         {order.items.map((it) => (
-                            <ReceiptRow
-                                key={it.id}
-                                name={it.name}
-                                variant={cleanVariant(it.variant_label)}
-                                qty={Number.isFinite(it.qty) ? it.qty : 0}
-                                price={Number.isFinite(it.price) ? it.price : 0}
-                            />
+                            <div key={it.id}>
+                                <ReceiptRow
+                                    name={it.name}
+                                    variant={cleanVariant(it.variant_label)}
+                                    qty={Number.isFinite(it.qty) ? it.qty : 0}
+                                    price={Number.isFinite(it.price) ? it.price : 0}
+                                />
+                                {it.recipe_snapshot ? (
+                                    <details className="group mb-3 mx-2 rounded-lg border border-white/10 text-sm">
+                                        <summary className="cursor-pointer px-3 py-2 font-medium text-text-secondary hover:text-text-primary">
+                                            <span className="group-open:hidden">ดูสูตรที่ใช้ ณ เวลาขาย</span>
+                                            <span className="hidden group-open:inline">ซ่อนสูตรที่ใช้ ณ เวลาขาย</span>
+                                        </summary>
+                                        <ul className="space-y-2 border-t border-white/10 px-3 py-3">
+                                            {it.recipe_snapshot.ingredients.map((ingredient) => (
+                                                <li key={ingredient.recipe_item_id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                                                    <span>{ingredient.name}</span>
+                                                    <span className="tabular-nums text-text-secondary">
+                                                        {ingredient.quantity_per_item.toLocaleString("th-TH", { maximumFractionDigits: 6 })} {ingredient.unit}/แก้ว
+                                                        {it.qty !== 1 ? ` × ${it.qty} = ${ingredient.quantity.toLocaleString("th-TH", { maximumFractionDigits: 6 })} ${ingredient.unit}` : ""}
+                                                    </span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </details>
+                                ) : null}
+                            </div>
                         ))}
                     </div>
                 )}
@@ -1195,33 +1218,15 @@ export default function OrderDetailClient() {
                 </div>
             </Card>
 
-            <Card title="สูตรและสต็อกที่ใช้ในการขาย">
+            <Card title="การตัดสต็อกจากบิลนี้">
                 {order.inventory_snapshot ? (
                     <div className="space-y-5">
                         <p className="text-sm text-text-secondary">
-                            สาขา {order.inventory_snapshot.branch_name} · บันทึก ณ เวลาขาย
+                            สาขา {order.inventory_snapshot.branch_name} · ยอด ณ เวลาขาย
                         </p>
-                        {order.items.map((item) => item.recipe_snapshot ? (
-                            <div key={item.id} className="rounded-xl border border-white/10 p-4">
-                                <h3 className="font-semibold">{item.name} × {item.qty}</h3>
-                                <p className="mt-1 text-sm text-text-secondary">{cleanVariant(item.variant_label)}</p>
-                                <ul className="mt-3 space-y-1 text-sm">
-                                    {item.recipe_snapshot.ingredients.map((ingredient) => (
-                                        <li key={ingredient.recipe_item_id} className="flex justify-between gap-4">
-                                            <span>{ingredient.name}</span>
-                                            <span className="tabular-nums">{ingredient.quantity_per_item.toLocaleString("th-TH", { maximumFractionDigits: 6 })} × {item.qty} = {ingredient.quantity.toLocaleString("th-TH", { maximumFractionDigits: 6 })} {ingredient.unit}</span>
-                                        </li>
-                                    ))}
-                                </ul>
-                                <details className="mt-3 text-xs text-text-secondary">
-                                    <summary className="cursor-pointer">สูตรที่ใช้ตอนขาย</summary>
-                                    <p className="mt-1 break-all">{item.recipe_snapshot.recipe_hash}</p>
-                                </details>
-                            </div>
-                        ) : null)}
                         <div className="overflow-x-auto">
                             <table className="w-full text-left text-sm">
-                                <caption className="mb-3 text-left text-text-secondary">สต็อกที่ขายได้หลังการขายครั้งนี้ (ยอด ณ เวลาขาย)</caption>
+                                <caption className="sr-only">รายการวัตถุดิบและยอดสต็อก ณ เวลาขาย</caption>
                                 <thead><tr className="border-b border-white/10">
                                     <th className="py-2 pr-4">วัตถุดิบ</th><th className="p-2 text-right">ก่อนขาย</th><th className="p-2 text-right">ใช้ไป</th><th className="p-2 text-right">คงเหลือ</th>
                                 </tr></thead>
@@ -1237,7 +1242,7 @@ export default function OrderDetailClient() {
                         </div>
                     </div>
                 ) : (
-                    <p className="text-sm text-text-secondary">รายการขายเก่านี้ไม่ได้เก็บสูตรที่ใช้ตอนนั้นไว้ จึงยืนยันไม่ได้ว่าตอนขายใช้วัตถุดิบเท่าไร</p>
+                    <p className="text-sm text-text-secondary">บิลนี้ไม่มีข้อมูลการตัดสต็อกย้อนหลัง</p>
                 )}
             </Card>
 

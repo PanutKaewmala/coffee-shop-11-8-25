@@ -63,6 +63,11 @@
       "version": "20261005153421",
       "path": "supabase/migrations/20261005153421_trial_01_public_rpc_hardening.sql",
       "sha256": "5950506c6c36b1270a0a630645edabf3d5668bd7097f665dfd8c2fe194719b5d"
+    },
+    {
+      "version": "20261204045744",
+      "path": "supabase/migrations/20261204045744_staff_daily_close_hardening.sql",
+      "sha256": "9565f0e091d9b1a58e1a425e0bf4121d3a0eb2f1829f7c8ce7adaa4dc7066e2c"
     }
   ]
 }

@@ -1,11 +1,11 @@
-// middleware.ts
+// src/proxy.ts
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import type { User } from "@supabase/supabase-js";
 import { isPreviewBackendAllowed, isPublicMarketingPreviewPath } from "@/lib/previewBackendPolicy.mjs";
 
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
     const pathname = req.nextUrl.pathname;
     const previewBackendAllowed = isPreviewBackendAllowed({
         VERCEL: process.env.VERCEL,
